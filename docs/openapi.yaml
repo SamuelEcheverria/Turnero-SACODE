@@ -1,0 +1,1764 @@
+openapi: "3.1.0"
+info:
+  title: API de Gestión de Turnos — Turnero SACODE
+  version: "1.0.0"
+  description: |
+    Contrato REST del sistema de gestión de turnos para sucursales (Turnero SACODE).
+
+    ### Alcance y reglas clave
+    - **Funciones (A-01 a A-11):** acceso inicial, sucursales, kioskos, pantallas y publicidad,
+      usuarios administrativos, configuración de la atención, recuperación de turnos, reportes,
+      emisión de turnos, seguimiento desde el QR y pantallas de sala. Además, inicio de sesión y
+      llamado y cierre de turnos desde caja.
+    - **Autenticación:**
+      - Panel de administración: token de sesión (`BearerAuth`).
+      - Kioskos, pantallas y sistema central: `X-API-Key` (`ApiKeyAuth`).
+      - Cliente: no necesita cuenta. Se identifica con el código del QR de su ticket.
+    - **Roles:** los permisos se validan en el servidor. Salvo el administrador, cada rol trabaja
+      solo sobre la sucursal que tiene asignada.
+      - `administrador`: configura todo el sistema y reinserta turnos perdidos.
+      - `gerente`: consulta kioskos y pantallas, configura la atención y genera reportes.
+      - `tecnico`: consulta kioskos y pantallas.
+      - `cajero`: llama a los clientes y cierra los turnos.
+    - **Asignaciones:** cada kiosko, pantalla o usuario pertenece a una sola sucursal.
+    - **Turnos:** desde caja se llama al siguiente y se marca como atendido o perdido. Los números no se repiten. Un turno se puede cancelar hasta que lo llaman y uno
+      atendido no se modifica.
+    - **Tiempo estimado:** sale del promedio de atención de cada categoría. Si no hay historial,
+      `disponible` es `false`.
+    - **Reportes:** solo en PDF.
+    - **Errores:** toda operación rechazada explica la causa y deja los datos como estaban.
+    - **Conexión:** todas las conexiones usan HTTPS.
+
+servers:
+  - url: https://api.turnero.example/api/v1
+    description: Entorno de despliegue (HTTPS)
+
+tags:
+  - name: Acceso
+    description: Creación del administrador, primer ingreso con OTP e inicio de sesión.
+  - {name: Sucursales, description: Registro de sucursales.}
+  - name: Configuracion
+    description: Reglas de atención de cada sucursal.
+  - name: Kioskos
+    description: Registro, asignación y contenido de los kioskos.
+  - name: Categorias
+    description: Categorías de servicio que ofrecen los kioskos.
+  - name: Pantallas
+    description: Registro, asignación y contenido de las pantallas de sala.
+  - name: Publicidad
+    description: Imágenes y videos para las pantallas.
+  - name: Usuarios
+    description: Cuentas de gerentes, técnicos y cajeros.
+  - name: Turnos
+    description: Emisión, llamado y cierre de turnos, y reinserción de turnos perdidos.
+  - name: Seguimiento
+    description: Consulta, cancelación y recuperación desde el QR.
+  - {name: Reportes, description: Reportes de atención en PDF.}
+
+security:
+  - {BearerAuth: []}
+
+components:
+  securitySchemes:
+    BearerAuth:
+      type: http
+      scheme: bearer
+      description: Token de sesión del panel de administración.
+
+    ApiKeyAuth:
+      type: apiKey
+      in: header
+      name: X-API-Key
+      description: Clave API de kioskos, pantallas y sistema central.
+
+  parameters:
+    IdSucursalParam:
+      name: id_sucursal
+      in: path
+      required: true
+      description: Identificador de la sucursal.
+      schema: {type: string, format: uuid}
+
+    IdKioskoParam:
+      name: id_kiosko
+      in: path
+      required: true
+      description: Identificador del kiosko.
+      schema: {type: string, format: uuid}
+
+    IdPantallaParam:
+      name: id_pantalla
+      in: path
+      required: true
+      description: Identificador de la pantalla.
+      schema: {type: string, format: uuid}
+
+    IdCategoriaParam:
+      name: id_categoria
+      in: path
+      required: true
+      description: Identificador de la categoría.
+      schema: {type: string, format: uuid}
+
+    IdTurnoParam:
+      name: id_turno
+      in: path
+      required: true
+      description: Identificador del turno.
+      schema: {type: string, format: uuid}
+
+    CodigoQrParam:
+      name: codigo
+      in: path
+      required: true
+      description: Código secreto que viene en el QR.
+      schema: {type: string}
+      example: k7Qx2mVb9TzR4nWc8LpY1s
+
+    FiltroSucursalParam:
+      name: id_sucursal
+      in: query
+      description: Muestra solo los de esta sucursal.
+      schema: {type: string, format: uuid}
+
+  responses:
+    SolicitudInvalida:
+      description: Datos obligatorios incompletos, formato inválido o regla de negocio incumplida.
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/RespuestaError'}
+          example:
+            codigo: ERROR_VALIDACION
+            mensaje: Los datos enviados no son válidos.
+            detalles:
+              - {campo: direccion, problema: Este campo es obligatorio.}
+
+    NoAutorizado:
+      description: Credenciales ausentes, inválidas o expiradas.
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/RespuestaError'}
+          example:
+            codigo: NO_AUTORIZADO
+            mensaje: Credenciales ausentes o inválidas.
+
+    Prohibido:
+      description: Permisos insuficientes o acceso a otra sucursal.
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/RespuestaError'}
+          example:
+            codigo: SIN_PERMISO
+            mensaje: No tiene permiso para esta operación.
+
+    NoEncontrado:
+      description: Recurso no encontrado o código QR no válido.
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/RespuestaError'}
+          example: {codigo: NO_ENCONTRADO, mensaje: No se encontró el recurso.}
+
+    Conflicto:
+      description: Registro duplicado, asignación previa o estado incompatible.
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/RespuestaError'}
+          example: {codigo: YA_ASIGNADO, mensaje: Ya está asignado a otra sucursal.}
+
+    FormatoNoPermitido:
+      description: El formato del archivo no está permitido.
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/RespuestaError'}
+          example:
+            codigo: FORMATO_NO_PERMITIDO
+            mensaje: El formato .exe no está permitido.
+
+    ErrorInterno:
+      description: Error técnico. No se guarda ningún cambio.
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/RespuestaError'}
+          example:
+            codigo: ERROR_INTERNO
+            mensaje: No se pudo completar la operación.
+
+    ServicioNoDisponible:
+      description: El servicio no responde. Se sugiere intentar más tarde.
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/RespuestaError'}
+          example:
+            codigo: SERVICIO_NO_DISPONIBLE
+            mensaje: El servicio de reportes no responde. Intente más tarde.
+
+  schemas:
+    DetalleError:
+      type: object
+      properties:
+        campo: {type: string, example: direccion}
+        problema: {type: string, example: Este campo es obligatorio.}
+
+    CodigoError:
+      type: string
+      description: Identifica la causa del rechazo.
+      enum:
+        - ERROR_VALIDACION
+        - HORARIO_INVALIDO
+        - CONTRASENAS_NO_COINCIDEN
+        - OTP_INVALIDO
+        - CREDENCIALES_INVALIDAS
+        - CONFIGURACION_INCONSISTENTE
+        - RANGO_FECHAS_INVALIDO
+        - FORMATO_NO_PERMITIDO
+        - NO_AUTORIZADO
+        - SIN_PERMISO
+        - NO_ENCONTRADO
+        - QR_INVALIDO
+        - REGISTRO_DUPLICADO
+        - YA_ASIGNADO
+        - SIN_SUCURSAL
+        - FUERA_DE_HORARIO
+        - CATEGORIA_NO_DISPONIBLE
+        - TURNO_NO_CANCELABLE
+        - TURNO_NO_PERDIDO
+        - TIEMPO_RECUPERACION_VENCIDO
+        - TURNO_CERRADO
+        - TURNO_NO_LLAMADO
+        - SIN_TURNOS_EN_ESPERA
+        - SERVICIO_NO_DISPONIBLE
+        - ERROR_INTERNO
+      example: ERROR_VALIDACION
+
+    RespuestaError:
+      type: object
+      required: [codigo, mensaje]
+      properties:
+        codigo: {$ref: '#/components/schemas/CodigoError'}
+        mensaje: {type: string, example: Los datos enviados no son válidos.}
+        detalles:
+          type: array
+          items: {$ref: '#/components/schemas/DetalleError'}
+
+    SolicitudCrearAdministrador:
+      type: object
+      required: [correo]
+      properties:
+        correo:
+          type: string
+          description: Correo al que se envía el OTP.
+          format: email
+
+    RespuestaAdministrador:
+      type: object
+      required: [id, correo, envio_otp]
+      properties:
+        id: {type: string, format: uuid}
+        correo: {type: string, format: email}
+        envio_otp:
+          type: string
+          description: Resultado del envío del correo.
+          enum: [enviado, fallido]
+
+    SolicitudPrimerIngreso:
+      type: object
+      required: [correo, otp, contrasena, confirmacion_contrasena]
+      properties:
+        correo: {type: string, format: email}
+        otp:
+          type: string
+          description: Clave temporal recibida por correo.
+          minLength: 1
+          example: "123456"
+        nombre:
+          type: string
+          description: Obligatorio para el administrador. Las demás cuentas ya lo tienen registrado.
+          minLength: 1
+        contrasena:
+          type: string
+          description: Nueva contraseña.
+          format: password
+          minLength: 1
+        confirmacion_contrasena:
+          type: string
+          description: Debe ser igual a la contraseña.
+          format: password
+          minLength: 1
+
+    Horario:
+      type: object
+      required: [apertura, cierre]
+      properties:
+        apertura:
+          type: string
+          description: Hora de apertura (HH:mm).
+          pattern: ^([01][0-9]|2[0-3]):[0-5][0-9]$
+          example: "08:00"
+        cierre:
+          type: string
+          description: Hora de cierre (HH:mm). Debe ser posterior a la apertura.
+          pattern: ^([01][0-9]|2[0-3]):[0-5][0-9]$
+          example: "17:00"
+
+    SolicitudCrearSucursal:
+      type: object
+      required: [nombre, direccion]
+      properties:
+        nombre:
+          type: string
+          description: No se puede repetir.
+          minLength: 1
+          example: Centro
+        direccion:
+          type: string
+          description: No se puede repetir.
+          minLength: 1
+          example: Av. Principal 100
+        horario: {$ref: '#/components/schemas/Horario'}
+        zona:
+          type: string
+          description: Zona a la que pertenece.
+          example: Norte
+
+    RespuestaSucursal:
+      type: object
+      required: [id, nombre, direccion]
+      properties:
+        id: {type: string, format: uuid}
+        nombre:
+          type: string
+          description: No se puede repetir.
+          example: Centro
+        direccion:
+          type: string
+          description: No se puede repetir.
+          example: Av. Principal 100
+        horario: {$ref: '#/components/schemas/Horario'}
+        zona:
+          type: string
+          description: Zona a la que pertenece.
+          example: Norte
+
+    SolicitudAsignarSucursal:
+      type: object
+      required: [id_sucursal]
+      properties:
+        id_sucursal: {type: string, format: uuid}
+
+    SolicitudAsignarUsuario:
+      type: object
+      required: [id_usuario]
+      properties:
+        id_usuario: {type: string, format: uuid}
+
+    DatoCliente:
+      type: string
+      description: Dato que puede pedir el kiosko.
+      enum: [cedula, nombre, telefono]
+
+    SolicitudCamposKiosko:
+      type: object
+      required: [campos_kiosko]
+      properties:
+        campos_kiosko:
+          type: array
+          items:
+            type: object
+            required: [campo, visible, requerido]
+            properties:
+              campo: {$ref: '#/components/schemas/DatoCliente'}
+              visible: {type: boolean}
+              requerido: {type: boolean}
+
+    SolicitudTiempoRecuperacion:
+      type: object
+      required: [minutos_recuperacion]
+      properties:
+        minutos_recuperacion:
+          type: integer
+          minimum: 0
+          description: Minutos para recuperar un turno perdido.
+          example: 10
+
+    SolicitudPrioridadCategorias:
+      type: object
+      required: [prioridad_categorias]
+      properties:
+        prioridad_categorias:
+          type: array
+          minItems: 1
+          uniqueItems: true
+          items: {type: string, format: uuid}
+          description: Categorías de mayor a menor prioridad.
+
+    RespuestaConfiguracion:
+      type: object
+      required: [id_sucursal, campos_kiosko, minutos_recuperacion, prioridad_categorias]
+      properties:
+        id_sucursal: {type: string, format: uuid}
+        campos_kiosko:
+          type: array
+          items:
+            type: object
+            required: [campo, visible, requerido]
+            properties:
+              campo: {$ref: '#/components/schemas/DatoCliente'}
+              visible: {type: boolean}
+              requerido: {type: boolean}
+        minutos_recuperacion:
+          type: [integer, 'null']
+          description: Vacío si todavía no se ha definido.
+          example: 10
+        prioridad_categorias:
+          type: array
+          items: {type: string, format: uuid}
+
+    SolicitudCrearKiosko:
+      type: object
+      required: [nombre, ubicacion]
+      properties:
+        nombre:
+          type: string
+          description: No se puede repetir en la misma sucursal.
+          minLength: 1
+          example: K1
+        ubicacion:
+          type: string
+          description: Lugar donde está el kiosko.
+          minLength: 1
+        id_sucursal:
+          type: [string, 'null']
+          format: uuid
+          description: Opcional. Se puede asignar después.
+
+    RespuestaKiosko:
+      type: object
+      required: [id, ids_categorias, nombre, ubicacion]
+      properties:
+        id: {type: string, format: uuid}
+        ids_categorias:
+          type: array
+          items: {type: string, format: uuid}
+          description: Categorías habilitadas.
+        nombre:
+          type: string
+          description: No se puede repetir en la misma sucursal.
+          example: K1
+        ubicacion: {type: string, description: Lugar donde está el kiosko.}
+        id_sucursal:
+          type: [string, 'null']
+          format: uuid
+          description: Opcional. Se puede asignar después.
+
+    RespuestaCategoria:
+      type: object
+      required: [id, nombre_visible, es_vulnerable]
+      properties:
+        id: {type: string, format: uuid}
+        nombre_visible:
+          type: string
+          description: Nombre que ve el cliente.
+          example: Pagos
+        icono:
+          type: [string, 'null']
+          description: Ícono que se muestra.
+          example: pagos
+        descripcion:
+          type: [string, 'null']
+          description: Texto de ayuda para el cliente.
+        es_vulnerable: {type: boolean, description: Indica si es de atención vulnerable.}
+
+    SolicitudEditarCategoria:
+      type: object
+      properties:
+        nombre_visible:
+          type: string
+          description: Nombre que ve el cliente.
+          minLength: 1
+          example: Pagos
+        icono: {type: [string, 'null'], example: pagos}
+        descripcion: {type: [string, 'null']}
+      minProperties: 1
+
+    SolicitudHabilitarCategoria:
+      type: object
+      required: [ids_kioskos]
+      properties:
+        ids_kioskos:
+          type: array
+          minItems: 1
+          uniqueItems: true
+          items: {type: string, format: uuid}
+
+    SolicitudCrearPantalla:
+      type: object
+      required: [nombre, ubicacion, tipo]
+      properties:
+        nombre:
+          type: string
+          description: No se puede repetir en la misma sucursal.
+          minLength: 1
+          example: Pantalla 1
+        ubicacion:
+          type: string
+          description: Lugar donde está la pantalla.
+          minLength: 1
+        tipo: {type: string, minLength: 1}
+        id_sucursal:
+          type: [string, 'null']
+          format: uuid
+          description: Opcional. Se puede asignar después.
+
+    RespuestaPantalla:
+      type: object
+      required: [id, ids_contenidos, nombre, ubicacion, tipo]
+      properties:
+        id: {type: string, format: uuid}
+        ids_contenidos:
+          type: array
+          items: {type: string, format: uuid}
+          description: Publicidad en orden de reproducción.
+        nombre:
+          type: string
+          description: No se puede repetir en la misma sucursal.
+          example: Pantalla 1
+        ubicacion: {type: string, description: Lugar donde está la pantalla.}
+        tipo: {type: string}
+        id_sucursal:
+          type: [string, 'null']
+          format: uuid
+          description: Opcional. Se puede asignar después.
+
+    SolicitudAsignarPublicidad:
+      type: object
+      required: [ids_contenidos]
+      properties:
+        ids_contenidos:
+          type: array
+          minItems: 1
+          items: {type: string, format: uuid}
+          description: Contenidos en orden de reproducción.
+
+    SolicitudSubirPublicidad:
+      type: object
+      required: [archivo, nombre, duracion]
+      properties:
+        archivo: {type: string, description: Imagen o video., format: binary}
+        nombre:
+          type: string
+          description: Nombre del contenido.
+          minLength: 1
+          example: Promoción
+        duracion:
+          type: number
+          exclusiveMinimum: 0
+          description: Duración del contenido.
+          example: 15
+
+    RespuestaPublicidad:
+      type: object
+      required: [id, nombre, tipo, duracion, archivo_url]
+      properties:
+        id: {type: string, format: uuid}
+        nombre: {type: string, example: Promoción}
+        tipo: {type: string, enum: [imagen, video]}
+        duracion:
+          type: number
+          example: 15
+          description: Duración del contenido.
+        archivo_url:
+          type: string
+          description: Dirección del archivo.
+          format: uri
+
+    SolicitudCrearUsuario:
+      type: object
+      required: [nombre, correo, rol]
+      properties:
+        nombre: {type: string, description: Nombre de la persona., minLength: 1}
+        correo:
+          type: string
+          description: No se puede repetir.
+          format: email
+        rol:
+          type: string
+          enum: [gerente, tecnico, cajero]
+          example: tecnico
+        id_sucursal:
+          type: [string, 'null']
+          format: uuid
+          description: Sucursal que gestionará.
+
+    RespuestaUsuario:
+      type: object
+      required: [id, estado, nombre, correo, rol]
+      properties:
+        id: {type: string, format: uuid}
+        estado: {type: string, description: Estado de la cuenta.}
+        nombre: {type: string, description: Nombre de la persona.}
+        correo:
+          type: string
+          description: No se puede repetir.
+          format: email
+        rol:
+          type: string
+          enum: [gerente, tecnico, cajero]
+          example: tecnico
+        id_sucursal:
+          type: [string, 'null']
+          format: uuid
+          description: Sucursal que gestionará.
+
+    RespuestaFormularioKiosko:
+      type: object
+      required: [categorias, campos]
+      properties:
+        categorias:
+          type: array
+          items: {$ref: '#/components/schemas/RespuestaCategoria'}
+        campos:
+          type: array
+          description: Solo los datos visibles.
+          items:
+            type: object
+            required: [campo, requerido]
+            properties:
+              campo: {$ref: '#/components/schemas/DatoCliente'}
+              requerido: {type: boolean}
+
+    EstadoTurno:
+      type: string
+      description: |
+        - `en_espera`: está en la fila.
+        - `llamado`: la caja lo llamó.
+        - `atendido`: fue atendido; estado final.
+        - `cancelado`: el cliente lo canceló antes del llamado; estado final.
+        - `perdido`: fue llamado y el cliente no se presentó.
+      enum: [en_espera, llamado, perdido, cancelado, atendido]
+      example: en_espera
+
+    SolicitudEmitirTurno:
+      type: object
+      required: [id_categoria]
+      properties:
+        id_categoria: {type: string, format: uuid}
+        datos_cliente:
+          type: object
+          description: Los datos que pide la sucursal. Puede omitirse si no pide ninguno.
+          properties:
+            cedula: {type: string, example: "0999999999"}
+            nombre: {type: string}
+            telefono: {type: string, example: "0999999999"}
+
+    RespuestaTicket:
+      type: object
+      required: [id_turno, numero, categoria, estado, emitido_en, qr_url]
+      properties:
+        id_turno: {type: string, format: uuid}
+        numero:
+          type: string
+          description: Número que se imprime.
+          example: P-014
+        categoria: {type: string, example: Pagos}
+        estado: {$ref: '#/components/schemas/EstadoTurno'}
+        emitido_en: {type: string, format: date-time}
+        qr_url:
+          type: string
+          description: Enlace que se imprime como QR. Lleva un código imposible de adivinar.
+          format: uri
+
+    TiempoEstimado:
+      type: object
+      required: [disponible, minutos]
+      properties:
+        disponible:
+          type: boolean
+          description: Es `false` si aún no hay historial para calcularlo.
+        minutos:
+          type: [integer, 'null']
+          minimum: 0
+          description: Calculado con el promedio de atención de la categoría.
+          example: 12
+
+    RespuestaSeguimiento:
+      type: object
+      description: Lo que ve el cliente. No incluye sus datos personales.
+      required: [numero, estado, categoria, caja, tiempo_estimado]
+      properties:
+        numero: {type: string, example: P-014}
+        estado: {$ref: '#/components/schemas/EstadoTurno'}
+        categoria: {type: string, example: Pagos}
+        caja:
+          type: [string, 'null']
+          description: Vacía hasta que el turno sea llamado.
+          example: Caja 2
+        tiempo_estimado: {$ref: '#/components/schemas/TiempoEstimado'}
+
+    SolicitudNotificaciones:
+      type: object
+      description: Datos que entrega el navegador al aceptar las notificaciones.
+      required: [endpoint, keys]
+      properties:
+        endpoint: {type: string, format: uri}
+        keys:
+          type: object
+          required: [p256dh, auth]
+          properties:
+            p256dh: {type: string}
+            auth: {type: string}
+
+    RespuestaTurno:
+      type: object
+      required: [id, numero, id_sucursal, id_categoria, estado, emitido_en, caja]
+      properties:
+        id: {type: string, format: uuid}
+        numero: {type: string, example: P-014}
+        id_sucursal: {type: string, format: uuid}
+        id_categoria: {type: string, format: uuid}
+        estado: {$ref: '#/components/schemas/EstadoTurno'}
+        emitido_en: {type: string, format: date-time}
+        caja: {type: [string, 'null'], example: Caja 2}
+
+    SolicitudReinsertarTurno:
+      type: object
+      required: [posicion]
+      properties:
+        posicion:
+          type: integer
+          minimum: 1
+          description: Lugar que ocupará en la fila.
+          example: 3
+
+    RespuestaSala:
+      type: object
+      required: [turnos_llamados, tiempos_estimados, publicidad]
+      properties:
+        turnos_llamados:
+          type: array
+          items:
+            type: object
+            required: [numero, categoria, caja]
+            properties:
+              numero: {type: string, example: P-014}
+              categoria: {type: string, example: Pagos}
+              caja: {type: string, example: Caja 2}
+        tiempos_estimados:
+          type: array
+          items:
+            type: object
+            required: [categoria, tiempo_estimado]
+            properties:
+              categoria: {type: string, example: Pagos}
+              tiempo_estimado: {$ref: '#/components/schemas/TiempoEstimado'}
+        publicidad:
+          type: array
+          items: {$ref: '#/components/schemas/RespuestaPublicidad'}
+
+    Rol:
+      type: string
+      description: |
+        - `administrador`: configura todo el sistema.
+        - `gerente`: consulta los kioskos y pantallas de su sucursal, configura la atención y genera sus reportes.
+        - `tecnico`: consulta los kioskos y pantallas de su sucursal.
+        - `cajero`: llama y cierra los turnos de su sucursal.
+      enum: [administrador, gerente, tecnico, cajero]
+      example: administrador
+
+    RespuestaSesion:
+      type: object
+      required: [token_acceso, cuenta]
+      properties:
+        token_acceso: {type: string}
+        cuenta:
+          type: object
+          required: [id, nombre, correo, rol, id_sucursal]
+          properties:
+            id: {type: string, format: uuid}
+            nombre: {type: string}
+            correo: {type: string, format: email}
+            rol: {$ref: '#/components/schemas/Rol'}
+            id_sucursal:
+              type: [string, 'null']
+              format: uuid
+              description: Vacía para el administrador.
+
+    SolicitudIniciarSesion:
+      type: object
+      required: [correo, contrasena]
+      properties:
+        correo: {type: string, format: email}
+        contrasena: {type: string, format: password}
+
+    SolicitudLlamarTurno:
+      type: object
+      required: [caja]
+      properties:
+        caja:
+          type: string
+          minLength: 1
+          description: Caja que llama al cliente.
+          example: Caja 2
+
+    RespuestaCrearUsuario:
+      type: object
+      required: [id, estado, nombre, correo, rol, envio_otp]
+      properties:
+        id: {type: string, format: uuid}
+        estado: {type: string, description: Estado de la cuenta.}
+        nombre: {type: string, description: Nombre de la persona.}
+        correo:
+          type: string
+          description: No se puede repetir.
+          format: email
+        rol:
+          type: string
+          enum: [gerente, tecnico, cajero]
+          example: tecnico
+        id_sucursal:
+          type: [string, 'null']
+          format: uuid
+          description: Sucursal que gestionará.
+        envio_otp:
+          type: string
+          description: Resultado del envío del correo.
+          enum: [enviado, fallido]
+
+paths:
+  /administradores:
+    post:
+      tags: [Acceso]
+      operationId: crearAdministrador
+      summary: Crear administrador y enviar OTP
+      description: Uso del sistema central. Genera la clave temporal (OTP) y la envía por correo. Si el envío falla, se registra el error y `envio_otp` devuelve `fallido`. (HU-A1, RF-01, RF-02)
+      security:
+        - {ApiKeyAuth: []}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/SolicitudCrearAdministrador'}
+      responses:
+        "201":
+          description: Cuenta creada.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/RespuestaAdministrador'}
+        "400": {$ref: '#/components/responses/SolicitudInvalida'}
+        "401": {$ref: '#/components/responses/NoAutorizado'}
+        "409": {$ref: '#/components/responses/Conflicto'}
+        "500": {$ref: '#/components/responses/ErrorInterno'}
+
+  /acceso/primer-ingreso:
+    post:
+      tags: [Acceso]
+      operationId: primerIngreso
+      summary: Primer ingreso con OTP
+      description: Para todas las cuentas nuevas. La persona crea su contraseña y el administrador completa sus datos. El OTP sirve una sola vez y caduca. (HU-A2, RF-03 a RF-05)
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/SolicitudPrimerIngreso'}
+      responses:
+        "200":
+          description: Ingreso correcto.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/RespuestaSesion'}
+        "400": {$ref: '#/components/responses/SolicitudInvalida'}
+        "401": {$ref: '#/components/responses/NoAutorizado'}
+        "500": {$ref: '#/components/responses/ErrorInterno'}
+
+  /acceso/iniciar-sesion:
+    post:
+      tags: [Acceso]
+      operationId: iniciarSesion
+      summary: Iniciar sesión
+      description: Para todas las cuentas que ya hicieron su primer ingreso.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/SolicitudIniciarSesion'}
+      responses:
+        "200":
+          description: Sesión iniciada.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/RespuestaSesion'}
+        "400": {$ref: '#/components/responses/SolicitudInvalida'}
+        "401": {$ref: '#/components/responses/NoAutorizado'}
+        "500": {$ref: '#/components/responses/ErrorInterno'}
+
+  /acceso/cerrar-sesion:
+    post:
+      tags: [Acceso]
+      operationId: cerrarSesion
+      summary: Cerrar sesión
+      description: |-
+        El token deja de ser válido.
+
+        **Permiso:** cualquier cuenta con sesión.
+      responses:
+        "204": {description: Sesión cerrada.}
+        "401": {$ref: '#/components/responses/NoAutorizado'}
+        "500": {$ref: '#/components/responses/ErrorInterno'}
+
+  /sucursales:
+    get:
+      tags: [Sucursales]
+      operationId: listarSucursales
+      summary: Listar sucursales
+      description: |-
+        (HU-A3, RF-06)
+
+        **Permiso:** administrador.
+      responses:
+        "200":
+          description: Listado de sucursales.
+          content:
+            application/json:
+              schema:
+                type: array
+                items: {$ref: '#/components/schemas/RespuestaSucursal'}
+        "401": {$ref: '#/components/responses/NoAutorizado'}
+        "403": {$ref: '#/components/responses/Prohibido'}
+    post:
+      tags: [Sucursales]
+      operationId: crearSucursal
+      summary: Registrar sucursal
+      description: |-
+        El cierre debe ser posterior a la apertura. No se repiten nombres ni direcciones. (HU-A3, RF-06 a RF-09)
+
+        **Permiso:** administrador.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/SolicitudCrearSucursal'}
+      responses:
+        "201":
+          description: Sucursal registrada.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/RespuestaSucursal'}
+        "400": {$ref: '#/components/responses/SolicitudInvalida'}
+        "401": {$ref: '#/components/responses/NoAutorizado'}
+        "403": {$ref: '#/components/responses/Prohibido'}
+        "409": {$ref: '#/components/responses/Conflicto'}
+        "500": {$ref: '#/components/responses/ErrorInterno'}
+
+  /sucursales/{id_sucursal}/configuracion:
+    get:
+      tags: [Configuracion]
+      operationId: obtenerConfiguracion
+      summary: Consultar configuración de la sucursal
+      description: |-
+        Datos que pide el kiosko, tiempo de recuperación y prioridad de categorías. (HU-C1, HU-C2)
+
+        **Permiso:** administrador y gerente de la sucursal.
+      parameters:
+        - {$ref: '#/components/parameters/IdSucursalParam'}
+      responses:
+        "200":
+          description: Configuración actual.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/RespuestaConfiguracion'}
+        "401": {$ref: '#/components/responses/NoAutorizado'}
+        "403": {$ref: '#/components/responses/Prohibido'}
+        "404": {$ref: '#/components/responses/NoEncontrado'}
+
+  /sucursales/{id_sucursal}/configuracion/campos-kiosko:
+    put:
+      tags: [Configuracion]
+      operationId: definirCamposKiosko
+      summary: Definir datos que pide el kiosko
+      description: |-
+        Se puede no pedir ninguno. Un dato obligatorio debe estar visible. (HU-C1, RF-25, RF-26)
+
+        **Permiso:** administrador y gerente de la sucursal.
+      parameters:
+        - {$ref: '#/components/parameters/IdSucursalParam'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/SolicitudCamposKiosko'}
+      responses:
+        "200":
+          description: Configuración guardada.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/RespuestaConfiguracion'}
+        "400": {$ref: '#/components/responses/SolicitudInvalida'}
+        "401": {$ref: '#/components/responses/NoAutorizado'}
+        "403": {$ref: '#/components/responses/Prohibido'}
+        "404": {$ref: '#/components/responses/NoEncontrado'}
+        "500": {$ref: '#/components/responses/ErrorInterno'}
+
+  /sucursales/{id_sucursal}/configuracion/recuperacion:
+    put:
+      tags: [Configuracion]
+      operationId: definirTiempoRecuperacion
+      summary: Definir tiempo para recuperar un turno
+      description: |-
+        Se aplica a toda la sucursal. (HU-C2, RF-27)
+
+        **Permiso:** administrador y gerente de la sucursal.
+      parameters:
+        - {$ref: '#/components/parameters/IdSucursalParam'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/SolicitudTiempoRecuperacion'}
+      responses:
+        "200":
+          description: Configuración guardada.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/RespuestaConfiguracion'}
+        "400": {$ref: '#/components/responses/SolicitudInvalida'}
+        "401": {$ref: '#/components/responses/NoAutorizado'}
+        "403": {$ref: '#/components/responses/Prohibido'}
+        "404": {$ref: '#/components/responses/NoEncontrado'}
+        "500": {$ref: '#/components/responses/ErrorInterno'}
+
+  /sucursales/{id_sucursal}/configuracion/prioridad-categorias:
+    put:
+      tags: [Configuracion]
+      operationId: definirPrioridadCategorias
+      summary: Definir prioridad de categorías
+      description: |-
+        La lista va de mayor a menor prioridad y ordena la fila. (HU-C2, RF-28)
+
+        **Permiso:** administrador y gerente de la sucursal.
+      parameters:
+        - {$ref: '#/components/parameters/IdSucursalParam'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/SolicitudPrioridadCategorias'}
+      responses:
+        "200":
+          description: Configuración guardada.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/RespuestaConfiguracion'}
+        "400": {$ref: '#/components/responses/SolicitudInvalida'}
+        "401": {$ref: '#/components/responses/NoAutorizado'}
+        "403": {$ref: '#/components/responses/Prohibido'}
+        "404": {$ref: '#/components/responses/NoEncontrado'}
+        "500": {$ref: '#/components/responses/ErrorInterno'}
+
+  /kioskos:
+    get:
+      tags: [Kioskos]
+      operationId: listarKioskos
+      summary: Listar kioskos
+      description: |-
+        (HU-A4, HU-B1, RF-10, RF-12)
+
+        **Permiso:** administrador; gerente y técnico de la sucursal.
+      parameters:
+        - {$ref: '#/components/parameters/FiltroSucursalParam'}
+      responses:
+        "200":
+          description: Listado de kioskos.
+          content:
+            application/json:
+              schema:
+                type: array
+                items: {$ref: '#/components/schemas/RespuestaKiosko'}
+        "401": {$ref: '#/components/responses/NoAutorizado'}
+        "403": {$ref: '#/components/responses/Prohibido'}
+    post:
+      tags: [Kioskos]
+      operationId: crearKiosko
+      summary: Registrar kiosko
+      description: |-
+        La sucursal se puede asignar después. El nombre no se repite en una misma sucursal. (HU-A4, RF-10, RF-11)
+
+        **Permiso:** administrador.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/SolicitudCrearKiosko'}
+      responses:
+        "201":
+          description: Kiosko registrado.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/RespuestaKiosko'}
+        "400": {$ref: '#/components/responses/SolicitudInvalida'}
+        "401": {$ref: '#/components/responses/NoAutorizado'}
+        "403": {$ref: '#/components/responses/Prohibido'}
+        "404": {$ref: '#/components/responses/NoEncontrado'}
+        "409": {$ref: '#/components/responses/Conflicto'}
+        "500": {$ref: '#/components/responses/ErrorInterno'}
+
+  /kioskos/{id_kiosko}/sucursal:
+    put:
+      tags: [Kioskos]
+      operationId: asignarKiosko
+      summary: Asignar kiosko a sucursal
+      description: |-
+        No se permite si el kiosko ya está en otra sucursal. (HU-B1, RF-12, RF-13)
+
+        **Permiso:** administrador.
+      parameters:
+        - {$ref: '#/components/parameters/IdKioskoParam'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/SolicitudAsignarSucursal'}
+      responses:
+        "200":
+          description: Kiosko asignado.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/RespuestaKiosko'}
+        "400": {$ref: '#/components/responses/SolicitudInvalida'}
+        "401": {$ref: '#/components/responses/NoAutorizado'}
+        "403": {$ref: '#/components/responses/Prohibido'}
+        "404": {$ref: '#/components/responses/NoEncontrado'}
+        "409": {$ref: '#/components/responses/Conflicto'}
+        "500": {$ref: '#/components/responses/ErrorInterno'}
+
+  /kioskos/{id_kiosko}/formulario:
+    get:
+      tags: [Kioskos]
+      operationId: obtenerFormularioKiosko
+      summary: Consultar categorías y datos que muestra el kiosko
+      description: Uso del kiosko. Devuelve las categorías habilitadas y los datos que se piden al cliente. (HU-C1, HU-D5, RF-25, RF-39)
+      security:
+        - {ApiKeyAuth: []}
+      parameters:
+        - {$ref: '#/components/parameters/IdKioskoParam'}
+      responses:
+        "200":
+          description: Contenido del kiosko.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/RespuestaFormularioKiosko'}
+        "401": {$ref: '#/components/responses/NoAutorizado'}
+        "404": {$ref: '#/components/responses/NoEncontrado'}
+        "409": {$ref: '#/components/responses/Conflicto'}
+
+  /categorias:
+    get:
+      tags: [Categorias]
+      operationId: listarCategorias
+      summary: Listar categorías de servicio
+      description: |-
+        (HU-B4, HU-D5)
+
+        **Permiso:** administrador y gerente.
+      responses:
+        "200":
+          description: Listado de categorías.
+          content:
+            application/json:
+              schema:
+                type: array
+                items: {$ref: '#/components/schemas/RespuestaCategoria'}
+        "401": {$ref: '#/components/responses/NoAutorizado'}
+        "403": {$ref: '#/components/responses/Prohibido'}
+
+  /categorias/{id_categoria}:
+    patch:
+      tags: [Categorias]
+      operationId: configurarCategoria
+      summary: Configurar nombre e ícono de una categoría
+      description: |-
+        Por ejemplo, cambiar "G01" por "Pagos". (HU-D5, RF-39)
+
+        **Permiso:** administrador.
+      parameters:
+        - {$ref: '#/components/parameters/IdCategoriaParam'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/SolicitudEditarCategoria'}
+      responses:
+        "200":
+          description: Categoría actualizada.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/RespuestaCategoria'}
+        "400": {$ref: '#/components/responses/SolicitudInvalida'}
+        "401": {$ref: '#/components/responses/NoAutorizado'}
+        "403": {$ref: '#/components/responses/Prohibido'}
+        "404": {$ref: '#/components/responses/NoEncontrado'}
+        "500": {$ref: '#/components/responses/ErrorInterno'}
+
+  /categorias/{id_categoria}/kioskos:
+    post:
+      tags: [Categorias]
+      operationId: habilitarCategoriaEnKioskos
+      summary: Habilitar categoría en uno o varios kioskos
+      description: |-
+        No se permite repetir una categoría en el mismo kiosko. (HU-B4, RF-14)
+
+        **Permiso:** administrador.
+      parameters:
+        - {$ref: '#/components/parameters/IdCategoriaParam'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/SolicitudHabilitarCategoria'}
+      responses:
+        "200":
+          description: Categoría habilitada.
+          content:
+            application/json:
+              schema:
+                type: array
+                items: {$ref: '#/components/schemas/RespuestaKiosko'}
+        "400": {$ref: '#/components/responses/SolicitudInvalida'}
+        "401": {$ref: '#/components/responses/NoAutorizado'}
+        "403": {$ref: '#/components/responses/Prohibido'}
+        "404": {$ref: '#/components/responses/NoEncontrado'}
+        "409": {$ref: '#/components/responses/Conflicto'}
+        "500": {$ref: '#/components/responses/ErrorInterno'}
+
+  /pantallas:
+    get:
+      tags: [Pantallas]
+      operationId: listarPantallas
+      summary: Listar pantallas
+      description: |-
+        (HU-A5, HU-B2, RF-15, RF-19)
+
+        **Permiso:** administrador; gerente y técnico de la sucursal.
+      parameters:
+        - {$ref: '#/components/parameters/FiltroSucursalParam'}
+      responses:
+        "200":
+          description: Listado de pantallas.
+          content:
+            application/json:
+              schema:
+                type: array
+                items: {$ref: '#/components/schemas/RespuestaPantalla'}
+        "401": {$ref: '#/components/responses/NoAutorizado'}
+        "403": {$ref: '#/components/responses/Prohibido'}
+    post:
+      tags: [Pantallas]
+      operationId: crearPantalla
+      summary: Registrar pantalla
+      description: |-
+        El nombre no se repite en una misma sucursal. (HU-A5, RF-15, RF-16)
+
+        **Permiso:** administrador.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/SolicitudCrearPantalla'}
+      responses:
+        "201":
+          description: Pantalla registrada.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/RespuestaPantalla'}
+        "400": {$ref: '#/components/responses/SolicitudInvalida'}
+        "401": {$ref: '#/components/responses/NoAutorizado'}
+        "403": {$ref: '#/components/responses/Prohibido'}
+        "404": {$ref: '#/components/responses/NoEncontrado'}
+        "409": {$ref: '#/components/responses/Conflicto'}
+        "500": {$ref: '#/components/responses/ErrorInterno'}
+
+  /pantallas/{id_pantalla}/sucursal:
+    put:
+      tags: [Pantallas]
+      operationId: asignarPantalla
+      summary: Asignar pantalla a sucursal
+      description: |-
+        No se permite si la pantalla ya está en otra sucursal. (HU-B2, RF-19)
+
+        **Permiso:** administrador.
+      parameters:
+        - {$ref: '#/components/parameters/IdPantallaParam'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/SolicitudAsignarSucursal'}
+      responses:
+        "200":
+          description: Pantalla asignada.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/RespuestaPantalla'}
+        "400": {$ref: '#/components/responses/SolicitudInvalida'}
+        "401": {$ref: '#/components/responses/NoAutorizado'}
+        "403": {$ref: '#/components/responses/Prohibido'}
+        "404": {$ref: '#/components/responses/NoEncontrado'}
+        "409": {$ref: '#/components/responses/Conflicto'}
+        "500": {$ref: '#/components/responses/ErrorInterno'}
+
+  /pantallas/{id_pantalla}/publicidad:
+    put:
+      tags: [Pantallas]
+      operationId: asignarPublicidad
+      summary: Asignar publicidad a una pantalla
+      description: |-
+        Se reproduce en el orden de la lista. (HU-B3, RF-20)
+
+        **Permiso:** administrador.
+      parameters:
+        - {$ref: '#/components/parameters/IdPantallaParam'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/SolicitudAsignarPublicidad'}
+      responses:
+        "200":
+          description: Publicidad asignada.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/RespuestaPantalla'}
+        "400": {$ref: '#/components/responses/SolicitudInvalida'}
+        "401": {$ref: '#/components/responses/NoAutorizado'}
+        "403": {$ref: '#/components/responses/Prohibido'}
+        "404": {$ref: '#/components/responses/NoEncontrado'}
+        "500": {$ref: '#/components/responses/ErrorInterno'}
+
+  /pantallas/{id_pantalla}/sala:
+    get:
+      tags: [Pantallas]
+      operationId: obtenerSala
+      summary: Consultar turnos llamados y tiempos de espera
+      description: Uso de la pantalla de sala. Devuelve los turnos llamados, el tiempo estimado por categoría y la publicidad. (HU-D4, HU-D6, RF-47 a RF-50)
+      security:
+        - {ApiKeyAuth: []}
+      parameters:
+        - {$ref: '#/components/parameters/IdPantallaParam'}
+      responses:
+        "200":
+          description: Contenido de la pantalla.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/RespuestaSala'}
+        "401": {$ref: '#/components/responses/NoAutorizado'}
+        "404": {$ref: '#/components/responses/NoEncontrado'}
+        "409": {$ref: '#/components/responses/Conflicto'}
+
+  /publicidad:
+    get:
+      tags: [Publicidad]
+      operationId: listarPublicidad
+      summary: Listar contenidos publicitarios
+      description: |-
+        (HU-A6, HU-B3, RF-17)
+
+        **Permiso:** administrador.
+      responses:
+        "200":
+          description: Listado de contenidos.
+          content:
+            application/json:
+              schema:
+                type: array
+                items: {$ref: '#/components/schemas/RespuestaPublicidad'}
+        "401": {$ref: '#/components/responses/NoAutorizado'}
+        "403": {$ref: '#/components/responses/Prohibido'}
+    post:
+      tags: [Publicidad]
+      operationId: subirPublicidad
+      summary: Subir imagen o video
+      description: |-
+        Se rechazan los archivos no permitidos, como `.exe`, y las duraciones que no sean números. (HU-A6, RF-17, RF-18)
+
+        **Permiso:** administrador.
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema: {$ref: '#/components/schemas/SolicitudSubirPublicidad'}
+      responses:
+        "201":
+          description: Contenido guardado.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/RespuestaPublicidad'}
+        "400": {$ref: '#/components/responses/SolicitudInvalida'}
+        "401": {$ref: '#/components/responses/NoAutorizado'}
+        "403": {$ref: '#/components/responses/Prohibido'}
+        "415": {$ref: '#/components/responses/FormatoNoPermitido'}
+        "500": {$ref: '#/components/responses/ErrorInterno'}
+
+  /sucursales/{id_sucursal}/usuarios:
+    post:
+      tags: [Usuarios]
+      operationId: asignarUsuario
+      summary: Asignar usuario a sucursal
+      description: |-
+        No se permite si el usuario ya pertenece a otra sucursal. (HU-B5, RF-23, RF-24)
+
+        **Permiso:** administrador.
+      parameters:
+        - {$ref: '#/components/parameters/IdSucursalParam'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/SolicitudAsignarUsuario'}
+      responses:
+        "200":
+          description: Usuario asignado.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/RespuestaUsuario'}
+        "400": {$ref: '#/components/responses/SolicitudInvalida'}
+        "401": {$ref: '#/components/responses/NoAutorizado'}
+        "403": {$ref: '#/components/responses/Prohibido'}
+        "404": {$ref: '#/components/responses/NoEncontrado'}
+        "409": {$ref: '#/components/responses/Conflicto'}
+        "500": {$ref: '#/components/responses/ErrorInterno'}
+
+  /usuarios:
+    get:
+      tags: [Usuarios]
+      operationId: listarUsuarios
+      summary: Listar usuarios administrativos
+      description: |-
+        (HU-A7, HU-B5, RF-21)
+
+        **Permiso:** administrador.
+      parameters:
+        - {$ref: '#/components/parameters/FiltroSucursalParam'}
+      responses:
+        "200":
+          description: Listado de usuarios.
+          content:
+            application/json:
+              schema:
+                type: array
+                items: {$ref: '#/components/schemas/RespuestaUsuario'}
+        "401": {$ref: '#/components/responses/NoAutorizado'}
+        "403": {$ref: '#/components/responses/Prohibido'}
+    post:
+      tags: [Usuarios]
+      operationId: crearUsuario
+      summary: Crear cuenta de gerente, técnico o cajero
+      description: |-
+        La persona recibe un OTP por correo para su primer ingreso. El correo no se puede repetir. (HU-A7, RF-21, RF-22)
+
+        **Permiso:** administrador.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/SolicitudCrearUsuario'}
+      responses:
+        "201":
+          description: Cuenta creada.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/RespuestaCrearUsuario'}
+        "400": {$ref: '#/components/responses/SolicitudInvalida'}
+        "401": {$ref: '#/components/responses/NoAutorizado'}
+        "403": {$ref: '#/components/responses/Prohibido'}
+        "404": {$ref: '#/components/responses/NoEncontrado'}
+        "409": {$ref: '#/components/responses/Conflicto'}
+        "500": {$ref: '#/components/responses/ErrorInterno'}
+
+  /kioskos/{id_kiosko}/turnos:
+    post:
+      tags: [Turnos]
+      operationId: emitirTurno
+      summary: Emitir turno
+      description: Uso del kiosko. Devuelve el número y el QR del ticket. Solo se emite en horario de atención. Entra un cliente vulnerable cada dos turnos regulares. (HU-D1, HU-D9, RF-36, RF-37, RF-40, RF-41)
+      security:
+        - {ApiKeyAuth: []}
+      parameters:
+        - {$ref: '#/components/parameters/IdKioskoParam'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/SolicitudEmitirTurno'}
+      responses:
+        "201":
+          description: Turno creado.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/RespuestaTicket'}
+        "400": {$ref: '#/components/responses/SolicitudInvalida'}
+        "401": {$ref: '#/components/responses/NoAutorizado'}
+        "404": {$ref: '#/components/responses/NoEncontrado'}
+        "409": {$ref: '#/components/responses/Conflicto'}
+        "500": {$ref: '#/components/responses/ErrorInterno'}
+
+  /turnos:
+    get:
+      tags: [Turnos]
+      operationId: buscarTurnos
+      summary: Buscar turnos
+      description: |-
+        (HU-C3, RF-31)
+
+        **Permiso:** administrador y cajero de la sucursal.
+      parameters:
+        - name: id_sucursal
+          in: query
+          required: true
+          description: Sucursal en la que se busca.
+          schema: {type: string, format: uuid}
+        - name: numero
+          in: query
+          description: Número impreso en el ticket.
+          schema: {type: string}
+        - name: estado
+          in: query
+          description: Estado del turno.
+          schema: {$ref: '#/components/schemas/EstadoTurno'}
+      responses:
+        "200":
+          description: Turnos encontrados.
+          content:
+            application/json:
+              schema:
+                type: array
+                items: {$ref: '#/components/schemas/RespuestaTurno'}
+        "400": {$ref: '#/components/responses/SolicitudInvalida'}
+        "401": {$ref: '#/components/responses/NoAutorizado'}
+        "403": {$ref: '#/components/responses/Prohibido'}
+
+  /turnos/{id_turno}/reinsercion:
+    post:
+      tags: [Turnos]
+      operationId: reinsertarTurno
+      summary: Reinsertar turno perdido en la fila
+      description: |-
+        Solo el administrador. El turno vuelve en la posición indicada. Un turno atendido no se modifica. (HU-C3, RF-31, RF-32)
+
+        **Permiso:** administrador.
+      parameters:
+        - {$ref: '#/components/parameters/IdTurnoParam'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/SolicitudReinsertarTurno'}
+      responses:
+        "200":
+          description: Turno devuelto a la fila.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/RespuestaTurno'}
+        "400": {$ref: '#/components/responses/SolicitudInvalida'}
+        "401": {$ref: '#/components/responses/NoAutorizado'}
+        "403": {$ref: '#/components/responses/Prohibido'}
+        "404": {$ref: '#/components/responses/NoEncontrado'}
+        "409": {$ref: '#/components/responses/Conflicto'}
+        "500": {$ref: '#/components/responses/ErrorInterno'}
+
+  /sucursales/{id_sucursal}/turnos/llamar-siguiente:
+    post:
+      tags: [Turnos]
+      operationId: llamarSiguiente
+      summary: Llamar al siguiente turno
+      description: |-
+        Toma el siguiente turno según el orden de la fila y lo marca como `llamado`. Aparece en la pantalla de sala y se avisa al cliente. (DIA-01, RF-45, RF-47)
+
+        **Permiso:** cajero de la sucursal.
+      parameters:
+        - {$ref: '#/components/parameters/IdSucursalParam'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/SolicitudLlamarTurno'}
+      responses:
+        "200":
+          description: Turno llamado.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/RespuestaTurno'}
+        "400": {$ref: '#/components/responses/SolicitudInvalida'}
+        "401": {$ref: '#/components/responses/NoAutorizado'}
+        "403": {$ref: '#/components/responses/Prohibido'}
+        "404": {$ref: '#/components/responses/NoEncontrado'}
+        "409": {$ref: '#/components/responses/Conflicto'}
+        "500": {$ref: '#/components/responses/ErrorInterno'}
+
+  /turnos/{id_turno}/atendido:
+    post:
+      tags: [Turnos]
+      operationId: marcarAtendido
+      summary: Marcar turno como atendido
+      description: |-
+        Cierra el turno. Solo se permite si está `llamado`. (DIA-01)
+
+        **Permiso:** cajero de la sucursal.
+      parameters:
+        - {$ref: '#/components/parameters/IdTurnoParam'}
+      responses:
+        "200":
+          description: Turno atendido.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/RespuestaTurno'}
+        "401": {$ref: '#/components/responses/NoAutorizado'}
+        "403": {$ref: '#/components/responses/Prohibido'}
+        "404": {$ref: '#/components/responses/NoEncontrado'}
+        "409": {$ref: '#/components/responses/Conflicto'}
+        "500": {$ref: '#/components/responses/ErrorInterno'}
+
+  /turnos/{id_turno}/perdido:
+    post:
+      tags: [Turnos]
+      operationId: marcarPerdido
+      summary: Marcar turno como perdido
+      description: |-
+        Se usa cuando el cliente no se presenta. Solo se permite si está `llamado`. Desde ese momento corre el tiempo para recuperarlo. (DIA-01, RF-27, RF-29)
+
+        **Permiso:** cajero de la sucursal.
+      parameters:
+        - {$ref: '#/components/parameters/IdTurnoParam'}
+      responses:
+        "200":
+          description: Turno perdido.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/RespuestaTurno'}
+        "401": {$ref: '#/components/responses/NoAutorizado'}
+        "403": {$ref: '#/components/responses/Prohibido'}
+        "404": {$ref: '#/components/responses/NoEncontrado'}
+        "409": {$ref: '#/components/responses/Conflicto'}
+        "500": {$ref: '#/components/responses/ErrorInterno'}
+
+  /seguimiento/{codigo}:
+    get:
+      tags: [Seguimiento]
+      operationId: consultarTurno
+      summary: Consultar turno desde el QR
+      description: Devuelve el estado, la caja y el tiempo estimado. (HU-D2, RF-42, RF-43)
+      security: []
+      parameters:
+        - {$ref: '#/components/parameters/CodigoQrParam'}
+      responses:
+        "200":
+          description: Datos del turno.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/RespuestaSeguimiento'}
+        "404": {$ref: '#/components/responses/NoEncontrado'}
+
+  /seguimiento/{codigo}/cancelacion:
+    post:
+      tags: [Seguimiento]
+      operationId: cancelarTurno
+      summary: Cancelar turno
+      description: Solo mientras el turno no haya sido llamado. (HU-D3, RF-44)
+      security: []
+      parameters:
+        - {$ref: '#/components/parameters/CodigoQrParam'}
+      responses:
+        "200":
+          description: Turno cancelado.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/RespuestaSeguimiento'}
+        "404": {$ref: '#/components/responses/NoEncontrado'}
+        "409": {$ref: '#/components/responses/Conflicto'}
+        "500": {$ref: '#/components/responses/ErrorInterno'}
+
+  /seguimiento/{codigo}/recuperacion:
+    post:
+      tags: [Seguimiento]
+      operationId: recuperarTurno
+      summary: Recuperar turno perdido
+      description: Dentro del tiempo permitido vuelve al final de su categoría. Después, el cliente debe acudir a un administrador. (HU-D8, RF-29, RF-30)
+      security: []
+      parameters:
+        - {$ref: '#/components/parameters/CodigoQrParam'}
+      responses:
+        "200":
+          description: Turno recuperado.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/RespuestaSeguimiento'}
+        "404": {$ref: '#/components/responses/NoEncontrado'}
+        "409": {$ref: '#/components/responses/Conflicto'}
+        "500": {$ref: '#/components/responses/ErrorInterno'}
+
+  /seguimiento/{codigo}/notificaciones:
+    put:
+      tags: [Seguimiento]
+      operationId: activarNotificaciones
+      summary: Activar notificaciones del turno
+      description: Disponible en Chrome y Edge. No funciona en Safari de iPhone. (HU-D7, RF-45, RF-46)
+      security: []
+      parameters:
+        - {$ref: '#/components/parameters/CodigoQrParam'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/SolicitudNotificaciones'}
+      responses:
+        "204": {description: Avisos activados.}
+        "400": {$ref: '#/components/responses/SolicitudInvalida'}
+        "404": {$ref: '#/components/responses/NoEncontrado'}
+        "409": {$ref: '#/components/responses/Conflicto'}
+        "500": {$ref: '#/components/responses/ErrorInterno'}
+
+  /reportes:
+    get:
+      tags: [Reportes]
+      operationId: generarReporte
+      summary: Generar reporte en PDF
+      description: |-
+        Se filtra por sucursal, fechas y categoría. (HU-C4, RF-33 a RF-35)
+
+        **Permiso:** administrador y gerente de la sucursal.
+      parameters:
+        - name: id_sucursal
+          in: query
+          required: true
+          description: Sucursal del reporte.
+          schema: {type: string, format: uuid}
+        - name: fecha_inicio
+          in: query
+          required: true
+          description: Primer día incluido.
+          schema: {type: string, format: date}
+          example: "2026-12-10"
+        - name: fecha_fin
+          in: query
+          required: true
+          description: Último día incluido.
+          schema: {type: string, format: date}
+          example: "2026-12-15"
+        - name: id_categoria
+          in: query
+          description: Categoría. Si se omite, se incluyen todas.
+          schema: {type: string, format: uuid}
+        - name: formato
+          in: query
+          description: Formato del archivo.
+          schema: {type: string, enum: [pdf], default: pdf}
+      responses:
+        "200":
+          description: Archivo PDF.
+          content:
+            application/pdf:
+              schema: {type: string, format: binary}
+        "400": {$ref: '#/components/responses/SolicitudInvalida'}
+        "401": {$ref: '#/components/responses/NoAutorizado'}
+        "403": {$ref: '#/components/responses/Prohibido'}
+        "404": {$ref: '#/components/responses/NoEncontrado'}
+        "503": {$ref: '#/components/responses/ServicioNoDisponible'}

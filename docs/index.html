@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="es">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="robots" content="noindex" />
+    <title>API de Gestión de Turnos — Turnero SACODE</title>
+  </head>
+  <body>
+    <div id="app"></div>
+    <!-- Copia local de @scalar/api-reference 1.89.0 -->
+    <script src="./scalar.js"></script>
+    <script>
+      Scalar.createApiReference('#app', {
+        url: './openapi.yaml',
+        localization: { locale: 'es' },
+        telemetry: false,
+        agent: { disabled: true },
+        showDeveloperTools: 'never',
+        // Ocultos porque todavía no hay una API que responda.
+        hideTestRequestButton: true,
+        hideClientButton: true,
+      })
+    </script>
+  </body>
+</html>
