@@ -1,7 +1,7 @@
 openapi: "3.1.0"
 info:
   title: API de Gestión de Turnos — Turnero SACODE
-  version: "1.0.0"
+  version: "1.1.0"
   description: |
     Contrato REST del sistema de gestión de turnos para sucursales (Turnero SACODE).
 
@@ -20,7 +20,10 @@ info:
       - `gerente`: consulta kioskos y pantallas, configura la atención y genera reportes.
       - `tecnico`: consulta kioskos y pantallas.
       - `cajero`: llama a los clientes y cierra los turnos.
-    - **Asignaciones:** cada kiosko, pantalla o usuario pertenece a una sola sucursal.
+    - **Asignaciones:** cada kiosko, pantalla o usuario pertenece a una sola sucursal. Para
+      moverlo a otra, primero se quita la asignación actual.
+    - **Orden de la fila:** las categorías se atienden en el orden de prioridad que fija la sucursal
+      (RN-08) y entra un cliente vulnerable cada dos turnos regulares (RN-07).
     - **Turnos:** desde caja se llama al siguiente y se marca como atendido o perdido. Los números no se repiten. Un turno se puede cancelar hasta que lo llaman y uno
       atendido no se modifica.
     - **Tiempo estimado:** sale del promedio de atención de cada categoría. Si no hay historial,
@@ -105,6 +108,13 @@ components:
       in: path
       required: true
       description: Identificador del turno.
+      schema: {type: string, format: uuid}
+
+    IdUsuarioParam:
+      name: id_usuario
+      in: path
+      required: true
+      description: Identificador del usuario.
       schema: {type: string, format: uuid}
 
     CodigoQrParam:
@@ -1033,7 +1043,7 @@ paths:
       operationId: definirPrioridadCategorias
       summary: Definir prioridad de categorías
       description: |-
-        La lista va de mayor a menor prioridad y ordena la fila. (HU-C2, RF-28)
+        La lista va de mayor a menor prioridad. Las categorías se atienden en ese orden. (HU-C2, RF-28, RN-08)
 
         **Permiso:** administrador y gerente de la sucursal.
       parameters:
@@ -1129,6 +1139,23 @@ paths:
         "403": {$ref: '#/components/responses/Prohibido'}
         "404": {$ref: '#/components/responses/NoEncontrado'}
         "409": {$ref: '#/components/responses/Conflicto'}
+        "500": {$ref: '#/components/responses/ErrorInterno'}
+    delete:
+      tags: [Kioskos]
+      operationId: quitarKiosko
+      summary: Quitar kiosko de su sucursal
+      description: |-
+        El kiosko queda sin sucursal y se puede asignar a otra. (HU-B1, RF-13)
+
+        **Permiso:** administrador.
+      parameters:
+        - {$ref: '#/components/parameters/IdKioskoParam'}
+      responses:
+        "204":
+          description: Asignación quitada.
+        "401": {$ref: '#/components/responses/NoAutorizado'}
+        "403": {$ref: '#/components/responses/Prohibido'}
+        "404": {$ref: '#/components/responses/NoEncontrado'}
         "500": {$ref: '#/components/responses/ErrorInterno'}
 
   /kioskos/{id_kiosko}/formulario:
@@ -1230,6 +1257,26 @@ paths:
         "409": {$ref: '#/components/responses/Conflicto'}
         "500": {$ref: '#/components/responses/ErrorInterno'}
 
+  /categorias/{id_categoria}/kioskos/{id_kiosko}:
+    delete:
+      tags: [Categorias]
+      operationId: quitarCategoriaDeKiosko
+      summary: Quitar categoría de un kiosko
+      description: |-
+        El kiosko deja de ofrecer la categoría. (HU-B4, RF-14)
+
+        **Permiso:** administrador.
+      parameters:
+        - {$ref: '#/components/parameters/IdCategoriaParam'}
+        - {$ref: '#/components/parameters/IdKioskoParam'}
+      responses:
+        "204":
+          description: Categoría quitada del kiosko.
+        "401": {$ref: '#/components/responses/NoAutorizado'}
+        "403": {$ref: '#/components/responses/Prohibido'}
+        "404": {$ref: '#/components/responses/NoEncontrado'}
+        "500": {$ref: '#/components/responses/ErrorInterno'}
+
   /pantallas:
     get:
       tags: [Pantallas]
@@ -1304,6 +1351,23 @@ paths:
         "403": {$ref: '#/components/responses/Prohibido'}
         "404": {$ref: '#/components/responses/NoEncontrado'}
         "409": {$ref: '#/components/responses/Conflicto'}
+        "500": {$ref: '#/components/responses/ErrorInterno'}
+    delete:
+      tags: [Pantallas]
+      operationId: quitarPantalla
+      summary: Quitar pantalla de su sucursal
+      description: |-
+        La pantalla queda sin sucursal y se puede asignar a otra. (HU-B2, RF-19)
+
+        **Permiso:** administrador.
+      parameters:
+        - {$ref: '#/components/parameters/IdPantallaParam'}
+      responses:
+        "204":
+          description: Asignación quitada.
+        "401": {$ref: '#/components/responses/NoAutorizado'}
+        "403": {$ref: '#/components/responses/Prohibido'}
+        "404": {$ref: '#/components/responses/NoEncontrado'}
         "500": {$ref: '#/components/responses/ErrorInterno'}
 
   /pantallas/{id_pantalla}/publicidad:
@@ -1425,6 +1489,26 @@ paths:
         "403": {$ref: '#/components/responses/Prohibido'}
         "404": {$ref: '#/components/responses/NoEncontrado'}
         "409": {$ref: '#/components/responses/Conflicto'}
+        "500": {$ref: '#/components/responses/ErrorInterno'}
+
+  /sucursales/{id_sucursal}/usuarios/{id_usuario}:
+    delete:
+      tags: [Usuarios]
+      operationId: quitarUsuario
+      summary: Quitar usuario de la sucursal
+      description: |-
+        El usuario deja de gestionar la sucursal y se puede asignar a otra. (HU-B5, RF-24)
+
+        **Permiso:** administrador.
+      parameters:
+        - {$ref: '#/components/parameters/IdSucursalParam'}
+        - {$ref: '#/components/parameters/IdUsuarioParam'}
+      responses:
+        "204":
+          description: Asignación quitada.
+        "401": {$ref: '#/components/responses/NoAutorizado'}
+        "403": {$ref: '#/components/responses/Prohibido'}
+        "404": {$ref: '#/components/responses/NoEncontrado'}
         "500": {$ref: '#/components/responses/ErrorInterno'}
 
   /usuarios:
@@ -1571,7 +1655,7 @@ paths:
       operationId: llamarSiguiente
       summary: Llamar al siguiente turno
       description: |-
-        Toma el siguiente turno según el orden de la fila y lo marca como `llamado`. Aparece en la pantalla de sala y se avisa al cliente. (DIA-01, RF-45, RF-47)
+        Toma el siguiente turno y lo marca como `llamado`. Las categorías se atienden en orden de prioridad y entra un cliente vulnerable cada dos turnos regulares. El turno aparece en la pantalla de sala y se avisa al cliente. (DIA-01, RF-28, RF-40, RF-45, RF-47)
 
         **Permiso:** cajero de la sucursal.
       parameters:
