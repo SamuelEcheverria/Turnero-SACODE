@@ -1,15 +1,15 @@
 openapi: "3.1.0"
 info:
   title: API de Gestión de Turnos — Turnero SACODE
-  version: "1.1.0"
+  version: "1.2.0"
   description: |
     Contrato REST del sistema de gestión de turnos para sucursales (Turnero SACODE).
 
     ### Alcance y reglas clave
     - **Funciones (A-01 a A-11):** acceso inicial, sucursales, kioskos, pantallas y publicidad,
       usuarios administrativos, configuración de la atención, recuperación de turnos, reportes,
-      emisión de turnos, seguimiento desde el QR y pantallas de sala. Además, inicio de sesión y
-      llamado y cierre de turnos desde caja.
+      emisión de turnos, seguimiento desde el QR y pantallas de sala. Además, inicio de sesión,
+      llamado y cierre de turnos desde caja, y creación de categorías.
     - **Autenticación:**
       - Panel de administración: token de sesión (`BearerAuth`).
       - Kioskos, pantallas y sistema central: `X-API-Key` (`ApiKeyAuth`).
@@ -22,9 +22,10 @@ info:
       - `cajero`: llama a los clientes y cierra los turnos.
     - **Asignaciones:** cada kiosko, pantalla o usuario pertenece a una sola sucursal. Para
       moverlo a otra, primero se quita la asignación actual.
+    - **Categorías:** el administrador las crea y cada sucursal elige cuáles usa.
     - **Orden de la fila:** las categorías se atienden en el orden de prioridad que fija la sucursal
       (RN-08) y entra un cliente vulnerable cada dos turnos regulares (RN-07).
-    - **Turnos:** desde caja se llama al siguiente y se marca como atendido o perdido. Los números no se repiten. Un turno se puede cancelar hasta que lo llaman y uno
+    - **Turnos:** desde caja se llama al siguiente y se marca como atendido o perdido. El número lleva la letra de la categoría (por ejemplo, `P-023`), se reinicia cada día y no se repite. Un turno se puede cancelar hasta que lo llaman y uno
       atendido no se modifica.
     - **Tiempo estimado:** sale del promedio de atención de cada categoría. Si no hay historial,
       `disponible` es `false`.
@@ -45,7 +46,7 @@ tags:
   - name: Kioskos
     description: Registro, asignación y contenido de los kioskos.
   - name: Categorias
-    description: Categorías de servicio que ofrecen los kioskos.
+    description: Categorías de servicio y cuáles usa cada sucursal y kiosko.
   - name: Pantallas
     description: Registro, asignación y contenido de las pantallas de sala.
   - name: Publicidad
@@ -175,6 +176,15 @@ components:
           schema: {$ref: '#/components/schemas/RespuestaError'}
           example: {codigo: YA_ASIGNADO, mensaje: Ya está asignado a otra sucursal.}
 
+    ArchivoDemasiadoGrande:
+      description: El archivo supera los 50 MB.
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/RespuestaError'}
+          example:
+            codigo: ARCHIVO_DEMASIADO_GRANDE
+            mensaje: El archivo no puede superar los 50 MB.
+
     FormatoNoPermitido:
       description: El formato del archivo no está permitido.
       content:
@@ -221,6 +231,7 @@ components:
         - CONFIGURACION_INCONSISTENTE
         - RANGO_FECHAS_INVALIDO
         - FORMATO_NO_PERMITIDO
+        - ARCHIVO_DEMASIADO_GRANDE
         - NO_AUTORIZADO
         - SIN_PERMISO
         - NO_ENCONTRADO
@@ -230,6 +241,7 @@ components:
         - SIN_SUCURSAL
         - FUERA_DE_HORARIO
         - CATEGORIA_NO_DISPONIBLE
+        - TIPO_PANTALLA_INCOMPATIBLE
         - TURNO_NO_CANCELABLE
         - TURNO_NO_PERDIDO
         - TIEMPO_RECUPERACION_VENCIDO
@@ -269,6 +281,12 @@ components:
           type: string
           description: Resultado del envío del correo.
           enum: [enviado, fallido]
+
+    SolicitudReenviarOtp:
+      type: object
+      required: [correo]
+      properties:
+        correo: {type: string, format: email}
 
     SolicitudPrimerIngreso:
       type: object
@@ -401,9 +419,19 @@ components:
           items: {type: string, format: uuid}
           description: Categorías de mayor a menor prioridad.
 
+    SolicitudAviso:
+      type: object
+      required: [turnos_anticipacion]
+      properties:
+        turnos_anticipacion:
+          type: integer
+          minimum: 1
+          description: Turnos que faltan para avisar al cliente.
+          example: 3
+
     RespuestaConfiguracion:
       type: object
-      required: [id_sucursal, campos_kiosko, minutos_recuperacion, prioridad_categorias]
+      required: [id_sucursal, campos_kiosko, minutos_recuperacion, prioridad_categorias, turnos_anticipacion]
       properties:
         id_sucursal: {type: string, format: uuid}
         campos_kiosko:
@@ -422,6 +450,12 @@ components:
         prioridad_categorias:
           type: array
           items: {type: string, format: uuid}
+        turnos_anticipacion:
+          type: integer
+          minimum: 1
+          default: 3
+          description: Turnos que faltan para avisar al cliente.
+          example: 3
 
     SolicitudCrearKiosko:
       type: object
@@ -460,15 +494,52 @@ components:
           format: uuid
           description: Opcional. Se puede asignar después.
 
+    SolicitudCrearCategoria:
+      type: object
+      required: [nombre_visible, letra]
+      properties:
+        nombre_visible:
+          type: string
+          description: Nombre que ve el cliente. No se puede repetir.
+          minLength: 1
+          example: Pagos
+        letra:
+          type: string
+          pattern: ^[A-Z]$
+          description: Letra con la que empieza el número del turno. No se puede repetir.
+          example: P
+        icono: {type: [string, 'null'], example: pagos}
+        descripcion:
+          type: [string, 'null']
+          description: Texto de ayuda para el cliente.
+        es_vulnerable:
+          type: boolean
+          default: false
+          description: Indica si es de atención vulnerable.
+
+    SolicitudCategoriasSucursal:
+      type: object
+      required: [ids_categorias]
+      properties:
+        ids_categorias:
+          type: array
+          uniqueItems: true
+          items: {type: string, format: uuid}
+
     RespuestaCategoria:
       type: object
-      required: [id, nombre_visible, es_vulnerable]
+      required: [id, nombre_visible, letra, es_vulnerable]
       properties:
         id: {type: string, format: uuid}
         nombre_visible:
           type: string
           description: Nombre que ve el cliente.
           example: Pagos
+        letra:
+          type: string
+          pattern: ^[A-Z]$
+          description: Letra con la que empieza el número del turno. No se puede repetir.
+          example: P
         icono:
           type: [string, 'null']
           description: Ícono que se muestra.
@@ -500,6 +571,15 @@ components:
           uniqueItems: true
           items: {type: string, format: uuid}
 
+    TipoPantalla:
+      type: string
+      description: |
+        - `turnos`: muestra los turnos llamados y los tiempos de espera.
+        - `publicidad`: muestra solo publicidad.
+        - `mixta`: muestra ambas cosas.
+      enum: [turnos, publicidad, mixta]
+      example: mixta
+
     SolicitudCrearPantalla:
       type: object
       required: [nombre, ubicacion, tipo]
@@ -513,7 +593,7 @@ components:
           type: string
           description: Lugar donde está la pantalla.
           minLength: 1
-        tipo: {type: string, minLength: 1}
+        tipo: {$ref: '#/components/schemas/TipoPantalla'}
         id_sucursal:
           type: [string, 'null']
           format: uuid
@@ -533,7 +613,7 @@ components:
           description: No se puede repetir en la misma sucursal.
           example: Pantalla 1
         ubicacion: {type: string, description: Lugar donde está la pantalla.}
-        tipo: {type: string}
+        tipo: {$ref: '#/components/schemas/TipoPantalla'}
         id_sucursal:
           type: [string, 'null']
           format: uuid
@@ -553,7 +633,7 @@ components:
       type: object
       required: [archivo, nombre, duracion]
       properties:
-        archivo: {type: string, description: Imagen o video., format: binary}
+        archivo: {type: string, description: "JPG, PNG o MP4, de hasta 50 MB.", format: binary}
         nombre:
           type: string
           description: Nombre del contenido.
@@ -562,7 +642,7 @@ components:
         duracion:
           type: number
           exclusiveMinimum: 0
-          description: Duración del contenido.
+          description: Duración en segundos.
           example: 15
 
     RespuestaPublicidad:
@@ -575,7 +655,7 @@ components:
         duracion:
           type: number
           example: 15
-          description: Duración del contenido.
+          description: Duración en segundos.
         archivo_url:
           type: string
           description: Dirección del archivo.
@@ -597,7 +677,7 @@ components:
         id_sucursal:
           type: [string, 'null']
           format: uuid
-          description: Sucursal que gestionará.
+          description: Opcional. Se puede asignar después.
 
     RespuestaUsuario:
       type: object
@@ -617,7 +697,7 @@ components:
         id_sucursal:
           type: [string, 'null']
           format: uuid
-          description: Sucursal que gestionará.
+          description: Opcional. Se puede asignar después.
 
     RespuestaFormularioKiosko:
       type: object
@@ -656,7 +736,11 @@ components:
           type: object
           description: Los datos que pide la sucursal. Puede omitirse si no pide ninguno.
           properties:
-            cedula: {type: string, example: "0999999999"}
+            cedula:
+              type: string
+              description: Exactamente 10 números.
+              pattern: ^[0-9]{10}$
+              example: "0999999999"
             nombre: {type: string}
             telefono: {type: string, example: "0999999999"}
 
@@ -667,8 +751,9 @@ components:
         id_turno: {type: string, format: uuid}
         numero:
           type: string
-          description: Número que se imprime.
-          example: P-014
+          description: Letra de la categoría y número. Se reinicia cada día en cada sucursal.
+          pattern: ^[A-Z]-[0-9]{3,}$
+          example: P-023
         categoria: {type: string, example: Pagos}
         estado: {$ref: '#/components/schemas/EstadoTurno'}
         emitido_en: {type: string, format: date-time}
@@ -695,7 +780,7 @@ components:
       description: Lo que ve el cliente. No incluye sus datos personales.
       required: [numero, estado, categoria, caja, tiempo_estimado]
       properties:
-        numero: {type: string, example: P-014}
+        numero: {type: string, example: P-023}
         estado: {$ref: '#/components/schemas/EstadoTurno'}
         categoria: {type: string, example: Pagos}
         caja:
@@ -722,7 +807,7 @@ components:
       required: [id, numero, id_sucursal, id_categoria, estado, emitido_en, caja]
       properties:
         id: {type: string, format: uuid}
-        numero: {type: string, example: P-014}
+        numero: {type: string, example: P-023}
         id_sucursal: {type: string, format: uuid}
         id_categoria: {type: string, format: uuid}
         estado: {$ref: '#/components/schemas/EstadoTurno'}
@@ -736,7 +821,7 @@ components:
         posicion:
           type: integer
           minimum: 1
-          description: Lugar que ocupará en la fila.
+          description: Lugar que ocupará dentro de su categoría.
           example: 3
 
     RespuestaSala:
@@ -749,7 +834,7 @@ components:
             type: object
             required: [numero, categoria, caja]
             properties:
-              numero: {type: string, example: P-014}
+              numero: {type: string, example: P-023}
               categoria: {type: string, example: Pagos}
               caja: {type: string, example: Caja 2}
         tiempos_estimados:
@@ -790,7 +875,7 @@ components:
             id_sucursal:
               type: [string, 'null']
               format: uuid
-              description: Vacía para el administrador.
+              description: Vacía para el administrador o si aún no tiene sucursal.
 
     SolicitudIniciarSesion:
       type: object
@@ -827,7 +912,7 @@ components:
         id_sucursal:
           type: [string, 'null']
           format: uuid
-          description: Sucursal que gestionará.
+          description: Opcional. Se puede asignar después.
         envio_otp:
           type: string
           description: Resultado del envío del correo.
@@ -863,7 +948,7 @@ paths:
       tags: [Acceso]
       operationId: primerIngreso
       summary: Primer ingreso con OTP
-      description: Para todas las cuentas nuevas. La persona crea su contraseña y el administrador completa sus datos. El OTP sirve una sola vez y caduca. (HU-A2, RF-03 a RF-05)
+      description: Para todas las cuentas nuevas. La persona crea su contraseña y el administrador completa sus datos. El OTP sirve una sola vez y dura 15 minutos. (HU-A2, RF-03 a RF-05)
       security: []
       requestBody:
         required: true
@@ -878,6 +963,25 @@ paths:
               schema: {$ref: '#/components/schemas/RespuestaSesion'}
         "400": {$ref: '#/components/responses/SolicitudInvalida'}
         "401": {$ref: '#/components/responses/NoAutorizado'}
+        "500": {$ref: '#/components/responses/ErrorInterno'}
+
+  /acceso/reenviar-otp:
+    post:
+      tags: [Acceso]
+      operationId: reenviarOtp
+      summary: Reenviar OTP
+      description: |-
+        Envía un OTP nuevo, que dura 15 minutos y anula el anterior. Solo funciona con cuentas que aún no hacen su primer ingreso. La respuesta es la misma aunque el correo no esté registrado, para no revelar qué cuentas existen. (HU-A1, RN-10)
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/SolicitudReenviarOtp'}
+      responses:
+        "204":
+          description: Solicitud recibida.
+        "400": {$ref: '#/components/responses/SolicitudInvalida'}
         "500": {$ref: '#/components/responses/ErrorInterno'}
 
   /acceso/iniciar-sesion:
@@ -966,7 +1070,7 @@ paths:
       operationId: obtenerConfiguracion
       summary: Consultar configuración de la sucursal
       description: |-
-        Datos que pide el kiosko, tiempo de recuperación y prioridad de categorías. (HU-C1, HU-C2)
+        Datos que pide el kiosko, tiempo de recuperación, prioridad de categorías y aviso al cliente. (HU-C1, HU-C2)
 
         **Permiso:** administrador y gerente de la sucursal.
       parameters:
@@ -1053,6 +1157,34 @@ paths:
         content:
           application/json:
             schema: {$ref: '#/components/schemas/SolicitudPrioridadCategorias'}
+      responses:
+        "200":
+          description: Configuración guardada.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/RespuestaConfiguracion'}
+        "400": {$ref: '#/components/responses/SolicitudInvalida'}
+        "401": {$ref: '#/components/responses/NoAutorizado'}
+        "403": {$ref: '#/components/responses/Prohibido'}
+        "404": {$ref: '#/components/responses/NoEncontrado'}
+        "500": {$ref: '#/components/responses/ErrorInterno'}
+
+  /sucursales/{id_sucursal}/configuracion/aviso:
+    put:
+      tags: [Configuracion]
+      operationId: definirAviso
+      summary: Definir cuándo se avisa al cliente
+      description: |-
+        Cantidad de turnos que faltan para enviar el aviso. Si no se configura, son 3. (HU-D7, RF-45)
+
+        **Permiso:** administrador y gerente de la sucursal.
+      parameters:
+        - {$ref: '#/components/parameters/IdSucursalParam'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/SolicitudAviso'}
       responses:
         "200":
           description: Configuración guardada.
@@ -1197,6 +1329,30 @@ paths:
                 items: {$ref: '#/components/schemas/RespuestaCategoria'}
         "401": {$ref: '#/components/responses/NoAutorizado'}
         "403": {$ref: '#/components/responses/Prohibido'}
+    post:
+      tags: [Categorias]
+      operationId: crearCategoria
+      summary: Crear categoría de servicio
+      description: |-
+        La crea el administrador. Luego cada sucursal elige cuáles usa. No se repiten el nombre ni la letra.
+
+        **Permiso:** administrador.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/SolicitudCrearCategoria'}
+      responses:
+        "201":
+          description: Categoría creada.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/RespuestaCategoria'}
+        "400": {$ref: '#/components/responses/SolicitudInvalida'}
+        "401": {$ref: '#/components/responses/NoAutorizado'}
+        "403": {$ref: '#/components/responses/Prohibido'}
+        "409": {$ref: '#/components/responses/Conflicto'}
+        "500": {$ref: '#/components/responses/ErrorInterno'}
 
   /categorias/{id_categoria}:
     patch:
@@ -1232,7 +1388,7 @@ paths:
       operationId: habilitarCategoriaEnKioskos
       summary: Habilitar categoría en uno o varios kioskos
       description: |-
-        No se permite repetir una categoría en el mismo kiosko. (HU-B4, RF-14)
+        La categoría debe ser una de las que usa la sucursal del kiosko. No se permite repetirla en el mismo kiosko. (HU-B4, RF-14)
 
         **Permiso:** administrador.
       parameters:
@@ -1272,6 +1428,57 @@ paths:
       responses:
         "204":
           description: Categoría quitada del kiosko.
+        "401": {$ref: '#/components/responses/NoAutorizado'}
+        "403": {$ref: '#/components/responses/Prohibido'}
+        "404": {$ref: '#/components/responses/NoEncontrado'}
+        "500": {$ref: '#/components/responses/ErrorInterno'}
+
+  /sucursales/{id_sucursal}/categorias:
+    get:
+      tags: [Categorias]
+      operationId: listarCategoriasSucursal
+      summary: Listar categorías que usa la sucursal
+      description: |-
+        Son las que se pueden habilitar en sus kioskos.
+
+        **Permiso:** administrador y gerente de la sucursal.
+      parameters:
+        - {$ref: '#/components/parameters/IdSucursalParam'}
+      responses:
+        "200":
+          description: Categorías de la sucursal.
+          content:
+            application/json:
+              schema:
+                type: array
+                items: {$ref: '#/components/schemas/RespuestaCategoria'}
+        "401": {$ref: '#/components/responses/NoAutorizado'}
+        "403": {$ref: '#/components/responses/Prohibido'}
+        "404": {$ref: '#/components/responses/NoEncontrado'}
+    put:
+      tags: [Categorias]
+      operationId: elegirCategoriasSucursal
+      summary: Elegir categorías que usa la sucursal
+      description: |-
+        La lista enviada reemplaza a la anterior. Los kioskos de la sucursal dejan de ofrecer las categorías que se quiten.
+
+        **Permiso:** administrador y gerente de la sucursal.
+      parameters:
+        - {$ref: '#/components/parameters/IdSucursalParam'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/SolicitudCategoriasSucursal'}
+      responses:
+        "200":
+          description: Categorías guardadas.
+          content:
+            application/json:
+              schema:
+                type: array
+                items: {$ref: '#/components/schemas/RespuestaCategoria'}
+        "400": {$ref: '#/components/responses/SolicitudInvalida'}
         "401": {$ref: '#/components/responses/NoAutorizado'}
         "403": {$ref: '#/components/responses/Prohibido'}
         "404": {$ref: '#/components/responses/NoEncontrado'}
@@ -1376,7 +1583,7 @@ paths:
       operationId: asignarPublicidad
       summary: Asignar publicidad a una pantalla
       description: |-
-        Se reproduce en el orden de la lista. (HU-B3, RF-20)
+        Se reproduce en el orden de la lista. Solo para pantallas de tipo `publicidad` o `mixta`. (HU-B3, RF-20)
 
         **Permiso:** administrador.
       parameters:
@@ -1396,6 +1603,7 @@ paths:
         "401": {$ref: '#/components/responses/NoAutorizado'}
         "403": {$ref: '#/components/responses/Prohibido'}
         "404": {$ref: '#/components/responses/NoEncontrado'}
+        "409": {$ref: '#/components/responses/Conflicto'}
         "500": {$ref: '#/components/responses/ErrorInterno'}
 
   /pantallas/{id_pantalla}/sala:
@@ -1403,7 +1611,7 @@ paths:
       tags: [Pantallas]
       operationId: obtenerSala
       summary: Consultar turnos llamados y tiempos de espera
-      description: Uso de la pantalla de sala. Devuelve los turnos llamados, el tiempo estimado por categoría y la publicidad. (HU-D4, HU-D6, RF-47 a RF-50)
+      description: Uso de la pantalla de sala. Devuelve los turnos llamados, el tiempo estimado por categoría y la publicidad, según el tipo de pantalla. (HU-D4, HU-D6, RF-47 a RF-50)
       security:
         - {ApiKeyAuth: []}
       parameters:
@@ -1442,7 +1650,7 @@ paths:
       operationId: subirPublicidad
       summary: Subir imagen o video
       description: |-
-        Se rechazan los archivos no permitidos, como `.exe`, y las duraciones que no sean números. (HU-A6, RF-17, RF-18)
+        Formatos permitidos: JPG, PNG y MP4, de hasta 50 MB. La duración va en segundos. (HU-A6, RF-17, RF-18)
 
         **Permiso:** administrador.
       requestBody:
@@ -1450,6 +1658,8 @@ paths:
         content:
           multipart/form-data:
             schema: {$ref: '#/components/schemas/SolicitudSubirPublicidad'}
+            encoding:
+              archivo: {contentType: 'image/jpeg, image/png, video/mp4'}
       responses:
         "201":
           description: Contenido guardado.
@@ -1459,6 +1669,7 @@ paths:
         "400": {$ref: '#/components/responses/SolicitudInvalida'}
         "401": {$ref: '#/components/responses/NoAutorizado'}
         "403": {$ref: '#/components/responses/Prohibido'}
+        "413": {$ref: '#/components/responses/ArchivoDemasiadoGrande'}
         "415": {$ref: '#/components/responses/FormatoNoPermitido'}
         "500": {$ref: '#/components/responses/ErrorInterno'}
 
@@ -1537,7 +1748,7 @@ paths:
       operationId: crearUsuario
       summary: Crear cuenta de gerente, técnico o cajero
       description: |-
-        La persona recibe un OTP por correo para su primer ingreso. El correo no se puede repetir. (HU-A7, RF-21, RF-22)
+        La persona recibe un OTP por correo para su primer ingreso. La sucursal es opcional y se puede asignar después. El correo no se puede repetir. (HU-A7, RF-21, RF-22)
 
         **Permiso:** administrador.
       requestBody:
@@ -1563,7 +1774,7 @@ paths:
       tags: [Turnos]
       operationId: emitirTurno
       summary: Emitir turno
-      description: Uso del kiosko. Devuelve el número y el QR del ticket. Solo se emite en horario de atención. Entra un cliente vulnerable cada dos turnos regulares. (HU-D1, HU-D9, RF-36, RF-37, RF-40, RF-41)
+      description: Uso del kiosko. Devuelve el número y el QR del ticket. Solo se emite en horario de atención. La cédula, si se pide, debe tener exactamente 10 números. Entra un cliente vulnerable cada dos turnos regulares. (HU-D1, HU-D9, RF-36, RF-37, RF-40, RF-41)
       security:
         - {ApiKeyAuth: []}
       parameters:
@@ -1626,7 +1837,7 @@ paths:
       operationId: reinsertarTurno
       summary: Reinsertar turno perdido en la fila
       description: |-
-        Solo el administrador. El turno vuelve en la posición indicada. Un turno atendido no se modifica. (HU-C3, RF-31, RF-32)
+        Solo el administrador. El turno vuelve a su categoría, en la posición indicada. Un turno atendido no se modifica. (HU-C3, RF-31, RF-32)
 
         **Permiso:** administrador.
       parameters:
@@ -1784,7 +1995,7 @@ paths:
       tags: [Seguimiento]
       operationId: activarNotificaciones
       summary: Activar notificaciones del turno
-      description: Disponible en Chrome y Edge. No funciona en Safari de iPhone. (HU-D7, RF-45, RF-46)
+      description: El aviso llega cuando faltan los turnos configurados en la sucursal (3 por defecto). Disponible en Chrome y Edge. No funciona en Safari de iPhone. (HU-D7, RF-45, RF-46)
       security: []
       parameters:
         - {$ref: '#/components/parameters/CodigoQrParam'}
@@ -1807,6 +2018,11 @@ paths:
       summary: Generar reporte en PDF
       description: |-
         Se filtra por sucursal, fechas y categoría. (HU-C4, RF-33 a RF-35)
+
+        El reporte incluye:
+        - Total de turnos, atendidos, perdidos y cancelados.
+        - Tiempo promedio de espera y de atención.
+        - Los mismos datos por categoría y por caja.
 
         **Permiso:** administrador y gerente de la sucursal.
       parameters:

@@ -4,7 +4,7 @@ Especificación de la API del sistema de gestión de turnos para sucursales.
 
 **Documentación:** https://samuelecheverria.github.io/Turnero-SACODE/
 
-**Estado:** versión 1.1.0, en revisión.
+**Estado:** versión 1.2.0, en revisión.
 
 ## Contenido
 
